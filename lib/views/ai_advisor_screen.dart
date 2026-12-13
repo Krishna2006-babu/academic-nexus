@@ -1,10 +1,14 @@
+
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+import 'package:image_picker/image_picker.dart';
+
 import '../services/ai_service.dart';
 import '../services/firebase_service.dart';
 import '../models/academic_models.dart';
-import 'dart:convert';
-import 'package:flutter/foundation.dart'; // Required for Uint8List
-import 'package:image_picker/image_picker.dart';
 
 class AiAdvisorScreen extends StatefulWidget {
   const AiAdvisorScreen({super.key});
@@ -15,17 +19,19 @@ class AiAdvisorScreen extends StatefulWidget {
 
 class _AiAdvisorScreenState extends State<AiAdvisorScreen> {
   final AIService _aiService = AIService();
-  final TextEditingController _controller = TextEditingController();
+  final FirebaseService _firebaseService = FirebaseService();
 
-  // Upgraded to Map<String, dynamic> to store text and image bytes locally
+  final TextEditingController _controller =
+      TextEditingController();
+
   final List<Map<String, dynamic>> _messages = [];
+
+  final ImagePicker _picker = ImagePicker();
+
   bool _isTyping = false;
   bool _isInitializing = true;
 
-  // Image upload variables
-  final ImagePicker _picker = ImagePicker();
-  XFile? _selectedImage;
-  Uint8List? _imageBytes; // Memory bytes for Web/Edge compatibility
+  Uint8List? _imageBytes;
 
   @override
   void initState() {
@@ -33,125 +39,259 @@ class _AiAdvisorScreenState extends State<AiAdvisorScreen> {
     _initializeAI();
   }
 
+  // ==========================================
+  // INITIALIZE AI
+  // ==========================================
+
   Future<void> _initializeAI() async {
     try {
-      List<Subject> currentSubjects = await FirebaseService()
-          .streamSubjects('sem_01')
-          .first;
+      final List<Subject> currentSubjects =
+          await _firebaseService
+              .streamSubjects('sem_01')
+              .first
+              .timeout(const Duration(seconds: 20));
 
-      // 1. Check Firestore for old chats
-      List<Map<String, dynamic>> savedHistory = await FirebaseService()
-          .loadChatHistory();
+      final List<Map<String, dynamic>> savedHistory =
+          await _firebaseService.loadChatHistory();
 
-      // 2. Pass the old chats into the AI's brain
       _aiService.startChatWithContext(
         currentSubjects,
         previousHistory: savedHistory,
       );
 
+      if (!mounted) return;
+
       setState(() {
-        // 3. If there is history, render it. If not, show the welcome message.
-        if (savedHistory.length > 1) {
-          // > 1 because the hidden system prompt is always index 0
-          for (var i = 1; i < savedHistory.length; i++) {
-            // Rebuild the UI chat bubbles from the saved text
-            _messages.add({
-              "role": savedHistory[i]["role"] == "assistant" ? "ai" : "user",
-              "text": savedHistory[i]["content"],
-            });
+        _messages.clear();
+
+        // Restore previous conversation.
+        bool hasConversation = false;
+
+        for (final message in savedHistory) {
+          if (message['role'] == 'system') {
+            continue;
           }
-        } else {
+
+          final role = message['role'] == 'assistant'
+              ? 'ai'
+              : 'user';
+
           _messages.add({
-            "role": "ai",
-            "text":
-                "Hello! I am your AI Academic Advisor. I have just synced with your secure vault. How can I help you optimize your schedule today?",
+            'role': role,
+            'text': message['content']?.toString() ?? '',
+          });
+
+          hasConversation = true;
+        }
+
+        // Show welcome message for a new conversation.
+        if (!hasConversation) {
+          _messages.add({
+            'role': 'ai',
+            'text':
+                'Hello! I am Nexus, your personal AI companion. '
+                'How are you doing today? Everything okay?',
           });
         }
+
         _isInitializing = false;
       });
-    } catch (e) {
+    } catch (e, stackTrace) {
+      debugPrint('AI Advisor initialization error: $e');
+      debugPrintStack(stackTrace: stackTrace);
+
+      if (!mounted) return;
+
       setState(() {
+        _messages.clear();
+
         _messages.add({
-          "role": "ai",
-          "text": "Error connecting to your vault. Let's chat generally!",
+          'role': 'ai',
+          'text':
+              "I couldn't load your previous chat history. "
+              "You can still chat with me!",
         });
+
         _isInitializing = false;
       });
     }
   }
 
-  // Opens the browser file picker / gallery and handles the file as bytes
+  // ==========================================
+  // DISPOSE
+  // ==========================================
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  // ==========================================
+  // PICK IMAGE
+  // ==========================================
+
   Future<void> _pickImage() async {
     try {
       final XFile? image = await _picker.pickImage(
         source: ImageSource.gallery,
         imageQuality: 70,
       );
+
       if (image != null) {
         final bytes = await image.readAsBytes();
+
+        if (!mounted) return;
+
         setState(() {
-          _selectedImage = image;
           _imageBytes = bytes;
         });
       }
     } catch (e) {
-      debugPrint("Error picking image: $e");
+      debugPrint('Error picking image: $e');
     }
   }
 
-  // Sends the text and optional image payload to your upgraded AIService
+  // ==========================================
+  // SEND MESSAGE
+  // ==========================================
+
   Future<void> _handleSend() async {
-    if (_controller.text.trim().isEmpty && _imageBytes == null) return;
+    if (_isTyping) return;
 
-    String userMsg = _controller.text.trim();
-    String? base64String;
-    Uint8List? previewBytes =
-        _imageBytes; // Keep a local reference for the chat layout
-
-    if (_imageBytes != null) {
-      base64String = base64Encode(_imageBytes!);
+    if (_controller.text.trim().isEmpty &&
+        _imageBytes == null) {
+      return;
     }
 
+    final String userMsg = _controller.text.trim();
+
+    final Uint8List? previewBytes = _imageBytes;
+
+    final String? base64String = previewBytes != null
+        ? base64Encode(previewBytes)
+        : null;
+
     _controller.clear();
+
     setState(() {
       _messages.add({
-        "role": "user",
-        "text": userMsg,
-        "imageBytes":
-            previewBytes, // Saves local bytes to render the user's sent photo in the UI
+        'role': 'user',
+        'text': userMsg,
+        'imageBytes': previewBytes,
       });
+
       _isTyping = true;
-      // Clear the attachment preview slots immediately after sending
-      _selectedImage = null;
       _imageBytes = null;
     });
 
-    // Pass both parameters down to your upgraded Groq network handler
-    String response = await _aiService.sendMessage(
+    final String response = await _aiService.sendMessage(
       userMsg,
       base64Image: base64String,
     );
 
-    if (mounted) {
-      setState(() {
-        _messages.add({"role": "ai", "text": response});
-        _isTyping = false;
+    if (!mounted) return;
+
+    setState(() {
+      _messages.add({
+        'role': 'ai',
+        'text': response,
       });
-      FirebaseService().saveChatHistory(_aiService.currentMemory);
+
+      _isTyping = false;
+    });
+
+    // Save conversation to Firebase.
+    try {
+      await _firebaseService.saveChatHistory(
+        _aiService.currentMemory,
+      );
+    } catch (e) {
+      debugPrint('Chat history save error: $e');
     }
   }
+
+  // ==========================================
+  // CHAT BUBBLE
+  // ==========================================
+
+  Widget _buildMessage(Map<String, dynamic> msg) {
+    final bool isMe = msg['role'] == 'user';
+
+    final Uint8List? imageBytes =
+        msg['imageBytes'] as Uint8List?;
+
+    final String messageText =
+        msg['text']?.toString() ?? '';
+
+    return Align(
+      alignment:
+          isMe ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 12),
+        padding: const EdgeInsets.all(16),
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.of(context).size.width * 0.8,
+        ),
+        decoration: BoxDecoration(
+          color: isMe
+              ? Colors.indigoAccent
+              : Colors.grey[800],
+          borderRadius: BorderRadius.circular(16).copyWith(
+            bottomRight: isMe
+                ? const Radius.circular(0)
+                : const Radius.circular(16),
+            bottomLeft: isMe
+                ? const Radius.circular(16)
+                : const Radius.circular(0),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (imageBytes != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Image.memory(
+                    imageBytes,
+                    fit: BoxFit.cover,
+                  ),
+                ),
+              ),
+
+            if (messageText.isNotEmpty)
+              Text(
+                messageText,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 16,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ==========================================
+  // BUILD UI
+  // ==========================================
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.grey[900],
+
       appBar: AppBar(
-        title: const Text("AI Academic Advisor"),
+        title: const Text('AI Academic Advisor'),
         backgroundColor: Colors.indigoAccent,
       ),
+
       body: Column(
         children: [
-          // The Chat Bubble List
+          // Chat messages
           Expanded(
             child: _isInitializing
                 ? const Center(
@@ -163,72 +303,19 @@ class _AiAdvisorScreenState extends State<AiAdvisorScreen> {
                     padding: const EdgeInsets.all(16),
                     itemCount: _messages.length,
                     itemBuilder: (context, index) {
-                      final msg = _messages[index];
-                      bool isMe = msg["role"] == "user";
-                      bool hasImage = msg["imageBytes"] != null;
-
-                      return Align(
-                        alignment: isMe
-                            ? Alignment.centerRight
-                            : Alignment.centerLeft,
-                        child: Container(
-                          margin: const EdgeInsets.only(bottom: 12),
-                          padding: const EdgeInsets.all(16),
-                          constraints: BoxConstraints(
-                            maxWidth: MediaQuery.of(context).size.width * 0.8,
-                          ),
-                          decoration: BoxDecoration(
-                            color: isMe
-                                ? Colors.indigoAccent
-                                : Colors.grey[800],
-                            borderRadius: BorderRadius.circular(16).copyWith(
-                              bottomRight: isMe
-                                  ? const Radius.circular(0)
-                                  : const Radius.circular(16),
-                              bottomLeft: isMe
-                                  ? const Radius.circular(16)
-                                  : const Radius.circular(0),
-                            ),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              // If the message contains an image, display it cleanly inside the bubble layout
-                              if (hasImage)
-                                Padding(
-                                  padding: const EdgeInsets.only(bottom: 8.0),
-                                  child: ClipRRect(
-                                    borderRadius: BorderRadius.circular(8),
-                                    child: Image.memory(
-                                      msg["imageBytes"] as Uint8List,
-                                      fit: BoxFit.cover,
-                                    ),
-                                  ),
-                                ),
-                              if (msg["text"]!.isNotEmpty)
-                                Text(
-                                  msg["text"]!,
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 16,
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      );
+                      return _buildMessage(_messages[index]);
                     },
                   ),
           ),
 
-          // "AI is thinking..." indicator
+          // Typing indicator
           if (_isTyping)
             const Padding(
-              padding: EdgeInsets.all(8.0),
+              padding: EdgeInsets.all(8),
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: Text(
-                  "AI Advisor is analyzing...",
+                  'Nexus is thinking...',
                   style: TextStyle(
                     color: Colors.indigoAccent,
                     fontStyle: FontStyle.italic,
@@ -237,12 +324,12 @@ class _AiAdvisorScreenState extends State<AiAdvisorScreen> {
               ),
             ),
 
-          // Active Attachment Preview Bar (pops open when a file is selected)
+          // Image preview
           if (_imageBytes != null)
             Padding(
               padding: const EdgeInsets.symmetric(
-                horizontal: 16.0,
-                vertical: 8.0,
+                horizontal: 16,
+                vertical: 8,
               ),
               child: Align(
                 alignment: Alignment.centerLeft,
@@ -266,14 +353,16 @@ class _AiAdvisorScreenState extends State<AiAdvisorScreen> {
                         ),
                       ),
                     ),
+
                     Positioned(
                       right: 4,
                       top: 4,
                       child: GestureDetector(
-                        onTap: () => setState(() {
-                          
-                          _imageBytes = null;
-                        }),
+                        onTap: () {
+                          setState(() {
+                            _imageBytes = null;
+                          });
+                        },
                         child: const CircleAvatar(
                           radius: 10,
                           backgroundColor: Colors.red,
@@ -290,59 +379,74 @@ class _AiAdvisorScreenState extends State<AiAdvisorScreen> {
               ),
             ),
 
-          // The Text Input Bar
+          // Input bar
           Container(
             padding: EdgeInsets.only(
               left: 4,
               right: 12,
               top: 12,
-              bottom: MediaQuery.of(context).padding.bottom + 12,
+              bottom:
+                  MediaQuery.of(context).padding.bottom + 12,
             ),
             color: Colors.grey[850],
+
             child: Row(
               children: [
-                // Media Gallery Button
+                // Image picker
                 IconButton(
                   icon: const Icon(
                     Icons.add_photo_alternate,
                     color: Colors.indigoAccent,
                     size: 28,
                   ),
-                  onPressed: _pickImage,
+                  onPressed:
+                      _isTyping ? null : _pickImage,
                 ),
+
+                // Text input
                 Expanded(
                   child: TextField(
                     controller: _controller,
-                    textInputAction: TextInputAction
-                        .send, // <--- 1. Changes the keyboard button to a "Send" icon
-                    onSubmitted: (_) =>
-                        _handleSend(), // <--- 2. Triggers your send function when Enter is pressed
-                    style: const TextStyle(color: Colors.white),
+                    textInputAction: TextInputAction.send,
+                    onSubmitted: (_) => _handleSend(),
+                    style: const TextStyle(
+                      color: Colors.white,
+                    ),
                     decoration: InputDecoration(
                       hintText: _imageBytes != null
-                          ? "Add a caption..."
-                          : "Ask about your attendance strategy...",
-                      hintStyle: const TextStyle(color: Colors.grey),
+                          ? 'Add a caption...'
+                          : 'Talk to Nexus...',
+                      hintStyle: const TextStyle(
+                        color: Colors.grey,
+                      ),
                       filled: true,
                       fillColor: Colors.grey[900],
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(24),
                         borderSide: BorderSide.none,
                       ),
-                      contentPadding: const EdgeInsets.symmetric(
+                      contentPadding:
+                          const EdgeInsets.symmetric(
                         horizontal: 20,
                         vertical: 10,
                       ),
                     ),
                   ),
                 ),
+
                 const SizedBox(width: 8),
+
+                // Send button
                 CircleAvatar(
                   backgroundColor: Colors.indigoAccent,
                   radius: 24,
                   child: IconButton(
-                    icon: const Icon(Icons.send, color: Colors.white),
-                    onPressed: _handleSend,
+                    icon: const Icon(
+                      Icons.send,
+                      color: Colors.white,
+                    ),
+                    onPressed:
+                        _isTyping ? null : _handleSend,
                   ),
                 ),
               ],

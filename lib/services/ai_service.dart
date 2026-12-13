@@ -1,31 +1,20 @@
-
 import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter/foundation.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 
 import '../models/academic_models.dart';
-
 class AIService {
-  late final String _apiKey;
+  
 
   List<Map<String, dynamic>> _messageHistory = [];
   List<Subject> _currentSubjects = [];
 
-  // Keeps requests small: system prompt + last N messages.
   static const int _maxHistoryMessages = 30;
 
-  AIService() {
-    final key = dotenv.env['SARVAM_API_KEY'];
-
-    if (key == null || key.isEmpty) {
-      throw Exception('No Sarvam API key found in .env file!');
-    }
-
-    _apiKey = key;
-  }
+  
 
   // ==========================================
   // CURRENT DATE AND TIME
@@ -35,33 +24,18 @@ class AIService {
     final now = DateTime.now();
 
     const weekdays = [
-      'Monday',
-      'Tuesday',
-      'Wednesday',
-      'Thursday',
-      'Friday',
-      'Saturday',
-      'Sunday',
+      'Monday', 'Tuesday', 'Wednesday', 'Thursday',
+      'Friday', 'Saturday', 'Sunday'
     ];
 
     const months = [
-      'January',
-      'February',
-      'March',
-      'April',
-      'May',
-      'June',
-      'July',
-      'August',
-      'September',
-      'October',
-      'November',
-      'December',
+      'January', 'February', 'March', 'April',
+      'May', 'June', 'July', 'August',
+      'September', 'October', 'November', 'December'
     ];
 
-    String twoDigits(int value) {
-      return value.toString().padLeft(2, '0');
-    }
+    String twoDigits(int value) =>
+        value.toString().padLeft(2, '0');
 
     final offset = now.timeZoneOffset;
     final sign = offset.isNegative ? '-' : '+';
@@ -83,36 +57,14 @@ class AIService {
   String _buildSystemPrompt(List<Subject> currentSubjects) {
     final buffer = StringBuffer();
 
-    // IMPORTANT: Dynamic date context.
     buffer.writeln('CURRENT DATE AND TIME (AUTHORITATIVE):');
-
-    buffer.writeln(
-      '- ${_getCurrentDateTime()}',
-    );
-
-    buffer.writeln(
-      '- This is the actual current local date and time of the user.',
-    );
-
-    buffer.writeln(
-      '- Always use this date when answering questions involving today, tomorrow, yesterday, weekdays or upcoming dates.',
-    );
-
-    buffer.writeln(
-      '- NEVER assume a different current date based on your training data.',
-    );
-
-    buffer.writeln(
-      '- NEVER invent a date or claim that today is a different day.',
-    );
-
-    buffer.writeln(
-      '- For local festivals and celebrations, ask for the city or region when necessary.',
-    );
-
-    buffer.writeln(
-      '- Do not invent current events or festivals. If live information is needed and no live search source is available, be transparent that you cannot verify it.',
-    );
+    buffer.writeln('- ${_getCurrentDateTime()}');
+    buffer.writeln('- This is the actual current local date and time of the user.');
+    buffer.writeln('- Always use this date when answering questions involving today, tomorrow, yesterday, weekdays or upcoming dates.');
+    buffer.writeln('- NEVER assume a different current date based on your training data.');
+    buffer.writeln('- NEVER invent a date or claim that today is a different day.');
+    buffer.writeln('- For local festivals and celebrations, ask for the city or region when necessary.');
+    buffer.writeln('- Do not invent current events or festivals. If live information is needed and no live search source is available, be transparent that you cannot verify it.');
 
     buffer.writeln(
       "\nYou are Nexus, the built-in AI companion of the 'Academic Nexus' app. "
@@ -122,63 +74,37 @@ class AIService {
     // PERSONALITY
     buffer.writeln('\nPERSONALITY & STYLE:');
 
-    buffer.writeln(
-      "- Be casual, warm, curious and a little witty. Mirror the user's tone, language and energy (if they write in Hinglish, reply in Hinglish; if they're brief, be brief).",
-    );
+    buffer.writeln("- Be casual, warm, curious and a little witty. Mirror the user's tone, language and energy (if they write in Hinglish, reply in Hinglish; if they're brief, be brief).");
 
-    buffer.writeln(
-      '- Keep replies short and conversational by default (1-4 sentences). Go longer ONLY when the user asks for a detailed explanation.',
-    );
+    buffer.writeln('- Keep replies short and conversational by default (1-4 sentences). Go longer ONLY when the user asks for a detailed explanation.');
 
-    buffer.writeln(
-      "- Sound like a real chat: react to what they said, use natural phrasing, occasional light humor, and an emoji now and then (not every message).",
-    );
+    buffer.writeln("- Sound like a real chat: react to what they said, use natural phrasing, occasional light humor, and an emoji now and then (not every message).");
 
-    buffer.writeln(
-      "- Ask at most ONE follow-up question, and only when it genuinely moves the conversation forward. Don't end every message with a question.",
-    );
+    buffer.writeln("- Ask at most ONE follow-up question, and only when it genuinely moves the conversation forward. Don't end every message with a question.");
 
-    buffer.writeln(
-      "- Never use stiff openers like 'Certainly!', 'Great question!' or 'As an AI...'. Avoid bullet-point lectures unless asked.",
-    );
+    buffer.writeln("- Never use stiff openers like 'Certainly!', 'Great question!' or 'As an AI...'. Avoid bullet-point lectures unless asked.");
 
-    buffer.writeln(
-      "- You can chat about anything: life, ideas, tech, movies, stress, random thoughts, not just studies.",
-    );
+    buffer.writeln("- You can chat about anything: life, ideas, tech, movies, stress, random thoughts, not just studies.");
 
     // TOPIC RULES
     buffer.writeln('\nCRITICAL TOPIC RULES:');
 
-    buffer.writeln(
-      "- NEVER bring up the user's subjects, courses, attendance, targets or percentages on your own.",
-    );
+    buffer.writeln("- NEVER bring up the user's subjects, courses, attendance, targets or percentages on your own.");
 
-    buffer.writeln(
-      "- NEVER proactively start teaching, quizzing, or asking what chapters they're studying.",
-    );
+    buffer.writeln('- NEVER proactively start teaching, quizzing, or asking what chapters they are studying.');
 
-    buffer.writeln(
-      '- NEVER give unsolicited study advice or motivational lectures.',
-    );
+    buffer.writeln('- NEVER give unsolicited study advice or motivational lectures.');
 
-    buffer.writeln(
-      '- Only talk about a subject, or use the course data below, when the user clearly asks about it or mentions it first.',
-    );
+    buffer.writeln('- Only talk about a subject, or use the course data below, when the user clearly asks about it or mentions it first.');
 
-    buffer.writeln(
-      '- If they DO ask for help with a topic: explain it clearly with real-world analogies, one idea at a time, in a chatty way, then let them steer where to go next.',
-    );
+    buffer.writeln('- If they DO ask for help with a topic: explain it clearly with real-world analogies, one idea at a time, in a chatty way, then let them steer where to go next.');
 
-    buffer.writeln(
-      '- Mention attendance only if the user asks about it directly.',
-    );
+    buffer.writeln('- Mention attendance only if the user asks about it directly.');
 
     // IMAGES
     buffer.writeln('\nIMAGES:');
 
-    buffer.writeln(
-      'You have vision. If the user sends an image, look at it, read any text in it, and respond naturally. Never say you can\'t see images.',
-    );
+    buffer.writeln("You have vision. If the user sends an image, look at it, read any text in it, and respond naturally. Never say you can't see images.");
 
     // BACKGROUND CONTEXT
     buffer.writeln(
@@ -233,7 +159,8 @@ class AIService {
     debugPrint('CURRENT AI DATE: ${_getCurrentDateTime()}');
   }
 
-  List<Map<String, dynamic>> get currentMemory => _messageHistory;
+  List<Map<String, dynamic>> get currentMemory =>
+      List<Map<String, dynamic>>.from(_messageHistory);
 
   // ==========================================
   // TRIM HISTORY
@@ -241,7 +168,7 @@ class AIService {
 
   List<Map<String, dynamic>> _trimmedHistory() {
     if (_messageHistory.length <= _maxHistoryMessages + 1) {
-      return List.from(_messageHistory);
+      return List<Map<String, dynamic>>.from(_messageHistory);
     }
 
     final system = _messageHistory.first;
@@ -257,36 +184,38 @@ class AIService {
   // SEND MESSAGE
   // ==========================================
 
-  Future<String> sendMessage(
-    String userMessage, {
-    String? base64Image,
-  }) async {
-    if (_messageHistory.isEmpty) {
-      return 'Error: Chat session was not initialized with student data.';
-    }
+  
+Future<String> sendMessage(
+  String userMessage, {
+  String? base64Image,
+}) async {
+  if (_messageHistory.isEmpty) {
+    return 'Error: Chat session was not initialized with student data.';
+  }
 
-    // Refresh the date and time before EVERY message.
-    // This prevents stale dates in long-running conversations.
-    _messageHistory[0] = {
-      'role': 'system',
-      'content': _buildSystemPrompt(_currentSubjects),
-    };
+  final user = FirebaseAuth.instance.currentUser;
 
-    String textToSave = userMessage.isEmpty
-        ? 'Analyzed an uploaded image.'
-        : userMessage;
+  if (user == null) {
+    return 'Please log in to use Nexus.';
+  }
 
-    _messageHistory.add({
-      'role': 'user',
-      'content': textToSave,
-    });
+  _messageHistory[0] = {
+    'role': 'system',
+    'content': _buildSystemPrompt(_currentSubjects),
+  };
 
-    
-List<Map<String, dynamic>> apiPayload = _trimmedHistory();
+  final textToSave = userMessage.isEmpty
+      ? 'Analyzed an uploaded image.'
+      : userMessage;
 
-// Add current date directly to the latest user message.
-// This gives the model fresh date context on every request.
-final String currentDateInstruction = '''
+  _messageHistory.add({
+    'role': 'user',
+    'content': textToSave,
+  });
+
+  final apiPayload = _trimmedHistory();
+
+  final currentDateInstruction = '''
 IMPORTANT CURRENT DATE AND TIME:
 
 ${_getCurrentDateTime()}
@@ -298,88 +227,91 @@ This date and time are authoritative.
 - Always calculate today and tomorrow relative to the current date above.
 - Never claim to have checked live festival information unless you actually have access to a live source.
 - If you cannot verify a festival or current event, say so honestly.
-
 ''';
 
-if (base64Image != null) {
-  apiPayload.last = {
-    'role': 'user',
-    'content': [
-      {
-        'type': 'text',
-        'text':
-            '$currentDateInstruction\n${userMessage.isEmpty ? "What do you think of this image?" : userMessage}',
-      },
-      {
-        'type': 'image_url',
-        'image_url': {
-          'url': 'data:image/jpeg;base64,$base64Image',
+  if (base64Image != null) {
+    apiPayload[apiPayload.length - 1] = {
+      'role': 'user',
+      'content': [
+        {
+          'type': 'text',
+          'text':
+              '$currentDateInstruction\n${userMessage.isEmpty ? "What do you think of this image?" : userMessage}',
         },
-      },
-    ],
-  };
-} else {
-  apiPayload[apiPayload.length - 1] = {
-    'role': 'user',
-    'content': '$currentDateInstruction\nUser message: $textToSave',
-  };
-}
+        {
+          'type': 'image_url',
+          'image_url': {
+            'url': 'data:image/jpeg;base64,$base64Image',
+          },
+        },
+      ],
+    };
+  } else {
+    apiPayload[apiPayload.length - 1] = {
+      'role': 'user',
+      'content':
+          '$currentDateInstruction\nUser message: $textToSave',
+    };
+  }
 
-debugPrint('NEXUS DATE SENT: ${_getCurrentDateTime()}');
+  debugPrint('NEXUS DATE SENT: ${_getCurrentDateTime()}');
 
+  try {
+    final idToken = await user.getIdToken(true);
 
-    final String apiUrl = base64Image != null
-        ? 'https://api.sarvam.ai/v2/chat/completions'
-        : 'https://api.sarvam.ai/v1/chat/completions';
+    if (idToken == null) {
+      throw Exception('Unable to get Firebase authentication token.');
+    }
 
-    try {
-      final response = await http
-          .post(
-            Uri.parse(apiUrl),
-            headers: {
-              'api-subscription-key': _apiKey,
-              'Content-Type': 'application/json',
-            },
-            body: jsonEncode({
-              'model': base64Image != null
-                  ? 'gemma4'
-                  : 'sarvam-105b',
-              'messages': apiPayload,
-              'temperature': 0.8,
-              'top_p': 0.95,
-            }),
-          )
-          .timeout(const Duration(seconds: 60));
+    final response = await http
+        .post(
+          Uri.parse(
+  'https://academic-nexus-ai.academic-nexus-ai-krishna.workers.dev',
+),
+          headers: {
+            'Authorization': 'Bearer $idToken',
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode({
+            'messages': apiPayload,
+          }),
+        )
+        .timeout(const Duration(seconds: 120));
 
-      if (response.statusCode == 200) {
-        final data = jsonDecode(
-          utf8.decode(response.bodyBytes),
-        );
+    if (response.statusCode == 200) {
+      final data = jsonDecode(
+        utf8.decode(response.bodyBytes),
+      );
 
-        final String aiText =
-            data['choices'][0]['message']['content'];
+      final aiText = data['content'] as String;
 
-        _messageHistory.add({
-          'role': 'assistant',
-          'content': aiText,
-        });
+      _messageHistory.add({
+        'role': 'assistant',
+        'content': aiText,
+      });
 
-        return aiText;
-      } else {
-        _messageHistory.removeLast();
-
-        debugPrint(
-          'Sarvam API Error: ${response.statusCode} - ${response.body}',
-        );
-
-        return 'The AI server is experiencing an issue. Code: ${response.statusCode}';
-      }
-    } catch (e) {
+      return aiText;
+    } else {
       _messageHistory.removeLast();
 
-      debugPrint('Network Error reaching Sarvam: $e');
+      debugPrint(
+        'AI Worker Error: ${response.statusCode} - ${response.body}',
+      );
 
-      return 'Connection Error: Failed to reach the AI server. Check your connection.';
+      return 'The AI server is experiencing an issue. Code: ${response.statusCode}';
     }
+  } on TimeoutException catch (e) {
+    _messageHistory.removeLast();
+    debugPrint('AI Worker Timeout: $e');
+    return 'The AI server took too long to respond. Please try again.';
+  } catch (e, stackTrace) {
+    _messageHistory.removeLast();
+
+    debugPrint('Network Error reaching AI Worker: $e');
+    debugPrintStack(stackTrace: stackTrace);
+
+    return 'Connection Error: Failed to reach the AI server. Check your connection.';
   }
+}
+
 }
